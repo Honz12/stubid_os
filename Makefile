@@ -1,0 +1,72 @@
+CC           := clang --target=x86_64-elf
+LD           := ld.lld
+
+VNC_DISPLAY  := :0
+VNC_PORT     := 5900
+NOVNC_PORT   := 6080
+NOVNC_WEB    := /usr/share/novnc
+
+SRC_DIR      := kernel/src
+INC_DIR      := kernel/src/includes
+BUILD_DIR    := build
+ISO_DIR      := isofiles
+
+GRUB_CFG     := grub.cfg
+
+TARGET       := $(BUILD_DIR)/kernel.bin
+ISO          := $(BUILD_DIR)/stubid_os.iso
+LINKER       := kernel/linker.ld
+
+CFLAGS       := -ffreestanding -O2 -Wall -Wextra -mcmodel=kernel -mno-red-zone -I$(INC_DIR) -MMD -MP
+LDFLAGS      := -nostdlib -n -T $(LINKER)
+LDLIBS       :=
+
+C_SRCS       := $(shell find $(SRC_DIR) -type f -name '*.c')
+C_OBJS       := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
+
+S_SRCS       := $(shell find $(SRC_DIR) -type f \( -name '*.s' -o -name '*.S' \))
+S_OBJS       := $(patsubst $(SRC_DIR)/%.s,$(BUILD_DIR)/%.o,$(patsubst $(SRC_DIR)/%.S,$(BUILD_DIR)/%.o,$(S_SRCS)))
+
+OBJS         := $(C_OBJS) $(S_OBJS)
+DEPS         := $(OBJS:.o=.d)
+
+.PHONY: all iso run clean
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS) $(LINKER)
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) $(OBJS) -o $@ $(LDLIBS)
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.s
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+iso: $(TARGET) $(GRUB_CFG)
+	@mkdir -p $(ISO_DIR)/boot/grub
+	cp $(GRUB_CFG) $(ISO_DIR)/boot/grub/grub.cfg
+	cp $(TARGET) $(ISO_DIR)/boot/kernel.bin
+	grub-mkrescue -o $(ISO) $(ISO_DIR)
+
+run: iso
+	@set -e; \
+	qemu-system-x86_64 -cdrom $(ISO) -vnc 127.0.0.1$(VNC_DISPLAY) & \
+	QEMU_PID=$$!; \
+	trap 'kill $$QEMU_PID $$WS_PID 2>/dev/null || true' EXIT INT TERM; \
+	websockify --web=$(NOVNC_WEB) 0.0.0.0:$(NOVNC_PORT) 127.0.0.1:$(VNC_PORT) & \
+	WS_PID=$$!; \
+	echo "noVNC running at: http://127.0.0.1:$(NOVNC_PORT)/vnc.html"; \
+	wait $$QEMU_PID
+
+clean:
+	rm -rf $(BUILD_DIR) $(ISO_DIR)
+
+-include $(DEPS)
