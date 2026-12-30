@@ -58,7 +58,7 @@ iso: $(TARGET) $(GRUB_CFG)
 
 run: iso
 	@set -e; \
-	qemu-system-x86_64 -cdrom $(ISO) -vnc 127.0.0.1$(VNC_DISPLAY) & \
+	qemu-system-x86_64 -cdrom $(ISO) -vnc 127.0.0.1$(VNC_DISPLAY) -serial stdio & \
 	QEMU_PID=$$!; \
 	trap 'kill $$QEMU_PID $$WS_PID 2>/dev/null || true' EXIT INT TERM; \
 	websockify --web=$(NOVNC_WEB) 0.0.0.0:$(NOVNC_PORT) 127.0.0.1:$(VNC_PORT) & \
