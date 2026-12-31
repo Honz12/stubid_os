@@ -79,6 +79,33 @@ void vga_clear(uint8_t attr) {
 	caret = 0;
 }
 
+void vga_erase_display(uint8_t mode, uint8_t attr) {
+	volatile uint16_t *vga = (uint16_t *)VGA_ADDR;
+	uint16_t blank = (uint8_t)(' ') | ((uint16_t)attr << 8);
+	int start = 0;
+	int end = VGA_WIDTH * VGA_HEIGHT;
+
+	if (mode == 0) {
+		/* Cursor to end of screen */
+		start = caret;
+	} else if (mode == 1) {
+		/* Start of screen to cursor */
+		end = caret + 1;
+	} else if (mode == 2) {
+		/* Entire screen */
+		start = 0;
+		end = VGA_WIDTH * VGA_HEIGHT;
+	} else {
+		return;
+	}
+
+	if (start < 0) start = 0;
+	if (end > VGA_WIDTH * VGA_HEIGHT) end = VGA_WIDTH * VGA_HEIGHT;
+	for (int i = start; i < end; i++) {
+		vga[i] = blank;
+	}
+}
+
 uint16_t vga_get_caret() {
 	/// Returns caret position as X, Y
 	/// RETURN VALUE: [B2 : b8-15] [B1 : b0-7]

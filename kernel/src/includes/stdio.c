@@ -48,6 +48,40 @@ static uint8_t clamp_u8(int32_t val, int32_t min_v, int32_t max_v) {
 	return (uint8_t)val;
 }
 
+static void parse_csi_params(const char *buf, uint32_t *out, int max_params, int *count) {
+	/* buf points at CSI params (after '['). Parses semicolon-separated decimal params. */
+	*count = 0;
+	const char *p = buf;
+	while (*p && *count < max_params) {
+		if (*p == ';') {
+			out[*count] = 0; /* missing param => 0 (caller applies default) */
+			(*count)++;
+			p++;
+			continue;
+		}
+		if (*p >= '0' && *p <= '9') {
+			uint32_t v = 0;
+			uint32_t len = str_to_uint32(p, &v);
+			if (len == 0) break;
+			out[*count] = v;
+			(*count)++;
+			p += len;
+			if (*p == ';') {
+				p++;
+				/* allow trailing semicolon to mean an empty next param */
+				if (*p == '\0') {
+					if (*count < max_params) out[*count] = 0;
+					(*count)++;
+				}
+				continue;
+			}
+			break;
+		}
+		/* unknown char inside params */
+		break;
+	}
+}
+
 int add_ansi_code_char(char c) {
 	switch (c) {
 		case 'A': // CUU - Cursor Up
@@ -75,6 +109,40 @@ int add_ansi_code_char(char c) {
 					clamp_u8(caret_y, 1, VGA_HEIGHT),
 					clamp_u8(caret_x, 1, VGA_WIDTH)
 				);
+				ansi_buffer_clear();
+			}
+			break;
+		case 'H': // CUP - Cursor Position (row;col, 1-based). \x1b[H or \x1b[;H => home
+		case 'f':
+			{
+				uint32_t params[2] = {0, 0};
+				int count = 0;
+				if (ansi_caret > 0 && ansi_buffer[0] == '[') {
+					parse_csi_params(ansi_buffer + 1, params, 2, &count);
+				}
+				uint32_t row = (count >= 1 && params[0] != 0) ? params[0] : 1;
+				uint32_t col = (count >= 2 && params[1] != 0) ? params[1] : 1;
+				if (count == 0) { row = 1; col = 1; }
+				vga_home(
+					clamp_u8((int32_t)row, 1, VGA_HEIGHT),
+					clamp_u8((int32_t)col, 1, VGA_WIDTH)
+				);
+				ansi_buffer_clear();
+			}
+			break;
+		case 'J': // ED - Erase in Display
+			{
+				uint32_t n = 0;
+				if (ansi_caret > 0 && ansi_buffer[0] == '[') {
+					/* if param missing, default 0 */
+					if (ansi_buffer[1] != '\0') {
+						uint32_t parsed = 0;
+						if (str_to_uint32(ansi_buffer + 1, &parsed) > 0 || ansi_buffer[1] == '0') {
+							n = parsed;
+						}
+					}
+				}
+				vga_erase_display((uint8_t)n, current_attr);
 				ansi_buffer_clear();
 			}
 			break;
