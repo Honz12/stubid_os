@@ -19,7 +19,7 @@ void kmain(void) {
 
 	prepare_vga_buffer();
 
-	puts("Hello world!");
+	puts("Hello \x1b[Bworld!");
 
 	halt();
 }

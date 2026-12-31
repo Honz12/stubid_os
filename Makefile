@@ -17,7 +17,7 @@ TARGET       := $(BUILD_DIR)/kernel.bin
 ISO          := $(BUILD_DIR)/stubid_os.iso
 LINKER       := kernel/linker.ld
 
-CFLAGS       := -ffreestanding -O2 -Wall -Wextra -mcmodel=kernel -mno-red-zone -I$(INC_DIR) -MMD -MP
+CFLAGS       := -ffreestanding -O2 -Wall -Wextra -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -I$(INC_DIR) -MMD -MP
 LDFLAGS      := -nostdlib -n -T $(LINKER)
 LDLIBS       :=
 

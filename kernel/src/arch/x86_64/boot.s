@@ -50,10 +50,12 @@ gdt64_ptr:
 _start:
 	cli
 
-	/* Zero out PML4, PDPT, and PD */
-	mov $pml4, %edi
+	/* Zero out BSS (includes page tables, stack, and kernel globals) */
+	mov $__bss_start, %edi
+	mov $__bss_end, %ecx
+	sub %edi, %ecx
+	shr $2, %ecx
 	xor %eax, %eax
-	mov $(4096 * 3 / 4), %ecx
 	rep stosl
 
 	/* Link PML4[0] -> PDPT (Present | Writable) */
@@ -77,6 +79,15 @@ _start:
 	/* Enable PAE (CR4.PAE = bit 5) */
 	mov %cr4, %eax
 	or $(1 << 5), %eax
+	mov %eax, %cr4
+
+	/* Enable SSE/SSE2 (CR0.EM=0, CR0.MP=1, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1) */
+	mov %cr0, %eax
+	and $~(1 << 2), %eax
+	or $(1 << 1), %eax
+	mov %eax, %cr0
+	mov %cr4, %eax
+	or $((1 << 9) | (1 << 10)), %eax
 	mov %eax, %cr4
 
 	/* Enable Long Mode in IA32_EFER (MSR 0xc0000080, LME = bit 8) */

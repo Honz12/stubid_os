@@ -76,6 +76,7 @@ void vga_clear(uint8_t attr) {
 	for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
 		vga[i] = (uint8_t)(' ') | ((uint16_t)attr << 8);
 	}
+	caret = 0;
 }
 
 uint16_t vga_get_caret() {
