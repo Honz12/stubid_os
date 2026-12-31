@@ -61,6 +61,17 @@ void vga_putc(char c, uint8_t attr) {
 	}
 }
 
+void vga_putcr(char c, uint8_t attr) {
+	while (caret >= VGA_WIDTH * VGA_HEIGHT) {
+		vga_scroll(attr);
+	}
+
+	volatile uint16_t *vga = (uint16_t *)VGA_ADDR;
+	vga[caret] = ((uint16_t)attr << 8) | (uint8_t)c;
+	caret++;
+}
+
+
 void vga_home(uint8_t y, uint8_t x) {
 	if (
 			0 < x && x <= VGA_WIDTH &&

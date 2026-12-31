@@ -1,8 +1,12 @@
+#define STUBIDOS_VER_MAIN 1
+#define STUBIDOS_VER_SUB 0
+#define STUBIDOS_VER_PATCH 0
+
 #include <kernel.h>
 #include <serial.h>
 #include <stdio.h>
 #include <memory.h>
-#include "../drivers/vga.h"
+#include <stdint.h>
 
 void halt(void) {
 	for (;;) {
@@ -10,16 +14,14 @@ void halt(void) {
 	}
 }
 
-void prepare_vga_buffer(void) {
-	vga_clear(0x00);
-}
-
 void kmain(void) {
 	serial_puts("kmain(void) entered.\n");
 
-	prepare_vga_buffer();
-
-	puts("Hello \x1b[Bworld!");
+	printf(
+			"\x1b[2J\x1b[H" // Clear screen + Home
+			"Welcome to StubidOS v%d.%d.%d\n",
+			STUBIDOS_VER_MAIN, STUBIDOS_VER_SUB, STUBIDOS_VER_PATCH
+	);
 
 	halt();
 }

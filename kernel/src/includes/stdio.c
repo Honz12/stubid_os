@@ -82,6 +82,14 @@ static void parse_csi_params(const char *buf, uint32_t *out, int max_params, int
 	}
 }
 
+static uint8_t ansi_color_to_vga(uint32_t n, bool bright) {
+	/* ANSI: 0 black,1 red,2 green,3 yellow,4 blue,5 magenta,6 cyan,7 white */
+	static const uint8_t map[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+	uint8_t base = map[n & 7];
+	if (bright) base += 8;
+	return base;
+}
+
 int add_ansi_code_char(char c) {
 	switch (c) {
 		case 'A': // CUU - Cursor Up
@@ -146,6 +154,44 @@ int add_ansi_code_char(char c) {
 				ansi_buffer_clear();
 			}
 			break;
+		case 'm': // SGR - Select Graphic Rendition (colors)
+			{
+				uint32_t params[8];
+				int count = 0;
+				if (ansi_caret > 0 && ansi_buffer[0] == '[') {
+					parse_csi_params(ansi_buffer + 1, params, 8, &count);
+				}
+				if (count == 0) {
+					params[0] = 0;
+					count = 1;
+				}
+
+				for (int i = 0; i < count; i++) {
+					uint32_t p = params[i];
+					if (p == 0) {
+						current_attr = 0x07; /* reset */
+					} else if (p >= 30 && p <= 37) {
+						uint8_t fg = ansi_color_to_vga(p - 30, false);
+						current_attr = (current_attr & 0xF0) | fg;
+					} else if (p == 39) {
+						current_attr = (current_attr & 0xF0) | 0x07; /* default fg */
+					} else if (p >= 40 && p <= 47) {
+						uint8_t bg = ansi_color_to_vga(p - 40, false);
+						current_attr = (current_attr & 0x0F) | (uint8_t)(bg << 4);
+					} else if (p == 49) {
+						current_attr = (current_attr & 0x0F) | 0x00; /* default bg */
+					} else if (p >= 90 && p <= 97) {
+						uint8_t fg = ansi_color_to_vga(p - 90, true);
+						current_attr = (current_attr & 0xF0) | fg;
+					} else if (p >= 100 && p <= 107) {
+						uint8_t bg = ansi_color_to_vga(p - 100, true);
+						current_attr = (current_attr & 0x0F) | (uint8_t)(bg << 4);
+					}
+					/* ignore unsupported SGR params */
+				}
+				ansi_buffer_clear();
+			}
+			break;
 		default:
 			{
 				if (ansi_caret < 0 || ansi_caret >= (int8_t)(sizeof(ansi_buffer) - 1)) {
@@ -178,7 +224,7 @@ int putchar(char c) {
 }
 
 int putchar_raw(char c) {
-	vga_putc(c, current_attr);
+	vga_putcr(c, current_attr);
 	return (unsigned char)c;
 }
 
@@ -199,12 +245,12 @@ enum printf_state {
 };
 
 static int format_uint(uint64_t v, uint8_t base, bool uppercase, bool negative,
-                       uint32_t width, bool neg_width, int (*putc_f)(char c)) {
+                       uint32_t width, bool neg_width, bool zero_pad, int (*putc_f)(char c)) {
 	static const char lower_chars[16] = "0123456789abcdef";
 	static const char upper_chars[16] = "0123456789ABCDEF";
 	const char *chars = uppercase ? upper_chars : lower_chars;
 
-	char buffer[66];
+	char buffer[65];
 	uint32_t p = 0;
 	int written = 0;
 
@@ -215,30 +261,49 @@ static int format_uint(uint64_t v, uint8_t base, bool uppercase, bool negative,
 	do {
 		buffer[p++] = chars[v % base];
 		v /= base;
-	} while (v != 0 && p < sizeof(buffer) - 1);
+	} while (v != 0 && p < sizeof(buffer));
 
-	if (negative && p < sizeof(buffer)) {
-		buffer[p++] = '-';
+	uint32_t digit_count = p;
+	uint32_t total_len = digit_count + (negative ? 1 : 0);
+
+	/* '-' overrides '0' */
+	if (neg_width) {
+		zero_pad = false;
 	}
 
-	// Left-padding (right-aligned)
-	if (!neg_width && width > p) {
-		uint32_t diff = width - p;
+	/* Left padding with spaces */
+	if (!neg_width && !zero_pad && width > total_len) {
+		uint32_t diff = width - total_len;
 		for (uint32_t i = 0; i < diff; i++) {
 			putc_f(' ');
 			written++;
 		}
 	}
 
-	uint32_t digit_count = p;
+	/* Sign */
+	if (negative) {
+		putc_f('-');
+		written++;
+	}
+
+	/* Zero padding */
+	if (!neg_width && zero_pad && width > total_len) {
+		uint32_t diff = width - total_len;
+		for (uint32_t i = 0; i < diff; i++) {
+			putc_f('0');
+			written++;
+		}
+	}
+
+	/* Digits (reverse) */
 	while (p > 0) {
 		putc_f(buffer[--p]);
 		written++;
 	}
 
-	// Right-padding (left-aligned)
-	if (neg_width && width > digit_count) {
-		uint32_t diff = width - digit_count;
+	/* Right padding with spaces */
+	if (neg_width && width > total_len) {
+		uint32_t diff = width - total_len;
 		for (uint32_t i = 0; i < diff; i++) {
 			putc_f(' ');
 			written++;
@@ -249,7 +314,7 @@ static int format_uint(uint64_t v, uint8_t base, bool uppercase, bool negative,
 }
 
 static int format_int(int64_t v, uint8_t base, bool uppercase,
-                      uint32_t width, bool neg_width, int (*putc_f)(char c)) {
+                      uint32_t width, bool neg_width, bool zero_pad, int (*putc_f)(char c)) {
 	bool negative = false;
 	uint64_t uv;
 
@@ -262,12 +327,13 @@ static int format_int(int64_t v, uint8_t base, bool uppercase,
 		uv = (uint64_t)v;
 	}
 
-	return format_uint(uv, base, uppercase, negative, width, neg_width, putc_f);
+	return format_uint(uv, base, uppercase, negative, width, neg_width, zero_pad, putc_f);
 }
 
 int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 	int written = 0;
 	bool neg_width = false;
+	bool zero_pad = false;
 	uint32_t width = 0;
 	char lengthc[2] = { 0, 0 };
 	uint8_t lengthp = 0;
@@ -282,6 +348,7 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 			case PFS_NONE:
 				if (*fmt == '%') {
 					neg_width = false;
+					zero_pad = false;
 					width = 0;
 					lengthc[0] = 0;
 					lengthc[1] = 0;
@@ -298,6 +365,11 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 			case PFS_WIDTH:
 				if (*fmt == '-') {
 					neg_width = true;
+					fmt++;
+				}
+				else if (*fmt == '0' && width == 0 && !zero_pad) {
+					/* leading 0 is zero-pad flag; '0' digits after width-start are width digits */
+					zero_pad = true;
 					fmt++;
 				}
 				else if ('0' <= *fmt && *fmt <= '9') {
@@ -332,7 +404,7 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 								if (is_llong) v = va_arg(args, long long);
 								else if (is_long) v = va_arg(args, long);
 								else v = va_arg(args, int);
-								written += format_int(v, 10, false, width, neg_width, putc_f);
+								written += format_int(v, 10, false, width, neg_width, zero_pad, putc_f);
 							}
 							break;
 
@@ -342,7 +414,7 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 								if (is_llong) v = va_arg(args, unsigned long long);
 								else if (is_long) v = va_arg(args, unsigned long);
 								else v = va_arg(args, unsigned int);
-								written += format_uint(v, 10, false, false, width, neg_width, putc_f);
+								written += format_uint(v, 10, false, false, width, neg_width, zero_pad, putc_f);
 							}
 							break;
 
@@ -353,7 +425,7 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 								if (is_llong) v = va_arg(args, unsigned long long);
 								else if (is_long) v = va_arg(args, unsigned long);
 								else v = va_arg(args, unsigned int);
-								written += format_uint(v, 16, (*fmt == 'X'), false, width, neg_width, putc_f);
+								written += format_uint(v, 16, (*fmt == 'X'), false, width, neg_width, zero_pad, putc_f);
 							}
 							break;
 
@@ -395,5 +467,13 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 		}
 	}
 
+	return written;
+}
+
+int printf(const char *fmt, ...) {
+	va_list args;
+	va_start(args, fmt);
+	int written = vfprintf(putchar, fmt, args);
+	va_end(args);
 	return written;
 }
