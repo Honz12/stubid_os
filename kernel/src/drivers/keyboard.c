@@ -43,8 +43,6 @@ void keyboard_irq_handler(void) {
 		bool released = (scancode & 0x80) != 0;
 		uint8_t code = scancode & 0x7f;
 
-		fprintf(&serial_putc_with_int_return, "KEYBOARD: %08b\n", scancode);
-
 		if (code == 0x2a) { left_shift = !released; }
 		else if (code == 0x36) { right_shift = !released; }
 		else if (!released && code < 128) {
@@ -55,12 +53,6 @@ void keyboard_irq_handler(void) {
 					puts("\b ");
 				}
 				putchar(c);
-				fprintf(
-						&serial_putc_with_int_return,
-						"KEYBOARD: code { %02x } shift { %s = %s || %s } character { '%c' (0x%02x) }\n",
-						code, FORMAT_BOOL(shift), FORMAT_BOOL(left_shift), FORMAT_BOOL(right_shift),
-						c, c
-				);
 			}
 		}
 	}

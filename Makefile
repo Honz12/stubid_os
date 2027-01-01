@@ -14,7 +14,8 @@ RUN_FILES_DIR := run_files
 
 GRUB_CFG     := grub.cfg
 
-TARGET       := $(BUILD_DIR)/kernel.bin
+KERNEL_BIN   := $(BUILD_DIR)/kernel.bin
+INSTALLER_BIN:= $(BUILD_DIR)/installer.bin
 ISO          := $(BUILD_DIR)/stubid_os.iso
 LINKER       := kernel/linker.ld
 
@@ -32,13 +33,21 @@ S_OBJS       := $(patsubst $(SRC_DIR)/%.s,$(BUILD_DIR)/%.o,$(patsubst $(SRC_DIR)
 OBJS         := $(C_OBJS) $(S_OBJS)
 DEPS         := $(OBJS:.o=.d)
 
+KERNEL_OBJ   := $(BUILD_DIR)/core/kernel.o
+INSTALLER_OBJ:= $(BUILD_DIR)/core/installer.o
+COMMON_OBJS  := $(filter-out $(KERNEL_OBJ) $(INSTALLER_OBJ),$(OBJS))
+
 .PHONY: all iso run clean
 
-all: $(TARGET)
+all: $(KERNEL_BIN) $(INSTALLER_BIN)
 
-$(TARGET): $(OBJS) $(LINKER)
+$(KERNEL_BIN): $(COMMON_OBJS) $(KERNEL_OBJ) $(LINKER)
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) $(OBJS) -o $@ $(LDLIBS)
+	$(LD) $(LDFLAGS) $(COMMON_OBJS) $(KERNEL_OBJ) -o $@ $(LDLIBS)
+
+$(INSTALLER_BIN): $(COMMON_OBJS) $(INSTALLER_OBJ) $(LINKER)
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) $(COMMON_OBJS) $(INSTALLER_OBJ) -o $@ $(LDLIBS)
 
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(dir $@)
@@ -52,10 +61,11 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-iso: $(TARGET) $(GRUB_CFG)
+iso: $(KERNEL_BIN) $(INSTALLER_BIN) $(GRUB_CFG)
 	@mkdir -p $(ISO_DIR)/boot/grub
 	cp $(GRUB_CFG) $(ISO_DIR)/boot/grub/grub.cfg
-	cp $(TARGET) $(ISO_DIR)/boot/kernel.bin
+	cp $(INSTALLER_BIN) $(ISO_DIR)/boot/installer.bin
+	cp $(KERNEL_BIN) $(ISO_DIR)/kernel.bin
 	grub-mkrescue -o $(ISO) $(ISO_DIR)
 
 $(RUN_FILES_DIR):

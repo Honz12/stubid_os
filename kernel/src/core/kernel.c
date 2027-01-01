@@ -46,6 +46,9 @@ static void main_task(void) {
 
 	char *size_units[] = { "B", "KiB", "MiB", "GiB" };
 
+	struct disk_dev *main_disk = NULL;
+	struct disk_dev *installer_disk = NULL;
+
 	for (int d = 0; d < MAX_DISK_COUNT; d++) {
 		struct disk_dev *disk = &connected_disks[d];
 
@@ -54,16 +57,26 @@ static void main_task(void) {
 		uint64_t disk_size = disk->sector_count * disk->sector_size;
 		int size_cut = shorten_disk_size(disk_size);
 
-		printf(
-				"Drive \"%s\" %s(id: %02x)\n"
+		serial_printf(
+				"Drive \"%s\" %s%s(id: %02x)\n"
 				" -\tSectors: %dx%d bytes\n"
 				" -\tTotal size: %d %s\n"
 				" -\tDevice type: %s\n",
-				disk->readable_name, disk->present ? "[present] " : "", disk->drive_id,
+				disk->readable_name, disk->read_only ? "[read only] " : "",
+				disk->present ? "[present] " : "", disk->drive_id,
 				disk->sector_count, disk->sector_size,
 				disk_size >> (size_cut * 10), size_units[size_cut],
 				disk_type_names[disk->type]
 		);
+
+		if (disk->type == 1 && !main_disk) {
+			// ATA disk
+			main_disk = disk;
+		}
+		else if (disk->type == 2 && !installer_disk) {
+			// ATAPI disk
+			installer_disk = disk;
+		}
 	}
 
 	serial_puts("main_task: exiting\n");
