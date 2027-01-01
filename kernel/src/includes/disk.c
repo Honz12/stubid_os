@@ -2,6 +2,8 @@
 #include <heap.h>
 #include <io.h>
 #include <memory.h>
+#include <serial.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -45,6 +47,8 @@ struct disk_dev connected_disks[MAX_DISK_COUNT];
 static ata_dev_t ata_devs[MAX_DISK_COUNT];
 int disk_count = 0;
 
+static int sputc(char c){ serial_putc(c); return 0; }
+
 static inline void ata_io_wait(uint16_t ctrl_base) {
 	/* 400ns delay: read alternate status 4 times */
 	(void)inb(ctrl_base);
@@ -55,15 +59,21 @@ static inline void ata_io_wait(uint16_t ctrl_base) {
 
 static int ata_poll(uint16_t io_base, bool wait_drq) {
 	/* Wait for BSY to clear, then optionally require DRQ */
+	uint8_t status = 0;
 	for (uint32_t i = 0; i < 100000; i++) {
-		uint8_t status = inb(io_base + ATA_REG_STATUS);
-		if (status == 0) return -1;
-		if (status & (ATA_SR_ERR | ATA_SR_DF)) return -1;
+		status = inb(io_base + ATA_REG_STATUS);
+		if (status == 0) { fprintf(&sputc,"[ata_poll] status=0\n"); return -1; }
+		if (status & (ATA_SR_ERR | ATA_SR_DF)) {
+			uint8_t err = inb(io_base + ATA_REG_ERROR);
+			fprintf(&sputc,"[ata_poll] err status=%x err=%x\n", (unsigned)status, (unsigned)err);
+			return -1;
+		}
 		if (!(status & ATA_SR_BSY)) {
 			if (!wait_drq) return 0;
 			if (status & ATA_SR_DRQ) return 0;
 		}
 	}
+	fprintf(&sputc,"[ata_poll] timeout status=%x\n", (unsigned)status);
 	return -1;
 }
 
@@ -99,11 +109,11 @@ static int ata_pio_read_sectors(struct disk_dev *dev, uint64_t lba, uint32_t cou
 
 	uint8_t *out = (uint8_t *)buf;
 	for (uint32_t i = 0; i < count; i++) {
-		uint64_t cur = lba + i;
+		uint64_t cur = lba + dev->lba_offset + i;
 
 		ata_select(d->io_base, d->ctrl_base, d->drive_sel);
-		if (d->lba48) {
-			outb(d->io_base + ATA_REG_HDDEVSEL, d->drive_sel); /* drive, LBA */
+		if (d->lba48 && cur > 0x0FFFFFFFULL) {
+			outb(d->io_base + ATA_REG_HDDEVSEL, (uint8_t)(0x40 | ((d->drive_sel & 0x10) ? 0x10 : 0)));
 			outb(d->io_base + ATA_REG_SECCOUNT0, 0);
 			outb(d->io_base + ATA_REG_LBA0, (uint8_t)(cur >> 24));
 			outb(d->io_base + ATA_REG_LBA1, (uint8_t)(cur >> 32));
@@ -138,11 +148,11 @@ static int ata_pio_write_sectors(struct disk_dev *dev, uint64_t lba, uint32_t co
 
 	const uint8_t *inbuf = (const uint8_t *)buf;
 	for (uint32_t i = 0; i < count; i++) {
-		uint64_t cur = lba + i;
+		uint64_t cur = lba + dev->lba_offset + i;
 
 		ata_select(d->io_base, d->ctrl_base, d->drive_sel);
-		if (d->lba48) {
-			outb(d->io_base + ATA_REG_HDDEVSEL, d->drive_sel);
+		if (d->lba48 && cur > 0x0FFFFFFFULL) {
+			outb(d->io_base + ATA_REG_HDDEVSEL, (uint8_t)(0x40 | ((d->drive_sel & 0x10) ? 0x10 : 0)));
 			outb(d->io_base + ATA_REG_SECCOUNT0, 0);
 			outb(d->io_base + ATA_REG_LBA0, (uint8_t)(cur >> 24));
 			outb(d->io_base + ATA_REG_LBA1, (uint8_t)(cur >> 32));
@@ -181,7 +191,7 @@ static int atapi_read_sectors(struct disk_dev *dev, uint64_t lba, uint32_t count
 
 	uint8_t *out = (uint8_t *)buf;
 	for (uint32_t i = 0; i < count; i++) {
-		uint32_t cur_lba = (uint32_t)(lba + i);
+		uint32_t cur_lba = (uint32_t)(lba + dev->lba_offset + i);
 
 		ata_select(d->io_base, d->ctrl_base, d->drive_sel);
 		outb(d->io_base + ATA_REG_FEATURES, 0x00);

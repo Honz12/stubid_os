@@ -2,6 +2,10 @@
 #include "file.h"
 #include <heap.h>
 #include <memory.h>
+#include <serial.h>
+#include <stdio.h>
+
+static int sputc(char c){ serial_putc(c); return 0; }
 
 static int ext2_read_block(ext2_fs_t *fs, uint32_t block, void *buf) {
 	if (!fs || !fs->mounted || block == 0) return -1;
@@ -299,9 +303,10 @@ static int is_backup_group(uint32_t g) {
 }
 
 int ext2_format(struct disk_dev *dev) {
-	if (!dev || !dev->present || dev->read_only) return -1;
-	if (dev->type == DISK_TYPE_ATAPI) return -1;
-	if (dev->sector_size == 0 || dev->sector_count == 0) return -1;
+	serial_puts("[ext2] format start\n");
+	if (!dev || !dev->present || dev->read_only) { serial_puts("[ext2] bad dev/present/ro\n"); return -1; }
+	if (dev->type == DISK_TYPE_ATAPI) { serial_puts("[ext2] atapi\n"); return -1; }
+	if (dev->sector_size == 0 || dev->sector_count == 0) { serial_puts("[ext2] bad geometry\n"); return -1; }
 
 	uint32_t bs = 4096;
 	uint32_t inode_size = 256;
@@ -310,13 +315,14 @@ int ext2_format(struct disk_dev *dev) {
 
 	uint64_t total_bytes = (uint64_t)dev->sector_count * dev->sector_size;
 	uint32_t blocks_count = (uint32_t)(total_bytes / bs);
-	if (blocks_count < 64) return -1;
-
 	uint32_t blocks_per_group = bs * 8;
 	uint32_t inodes_per_group = bs * 8;
 	if (inodes_per_group > 65536) inodes_per_group = 65536;
 	uint32_t groups = (blocks_count + blocks_per_group - 1) / blocks_per_group;
 	if (groups == 0) groups = 1;
+
+	fprintf(&sputc, "[ext2] blocks=%d groups=%d bs=%d inodes/g=%d\n", (int)blocks_count, (int)groups, (int)bs, (int)inodes_per_group);
+	if (blocks_count < 64) { serial_puts("[ext2] too small\n"); return -1; }
 
 	uint32_t inode_table_blocks = (inodes_per_group * inode_size + bs - 1) / bs;
 	uint32_t gdt_blocks = (groups * sizeof(ext2_bgdt_t) + bs - 1) / bs;
@@ -328,6 +334,7 @@ int ext2_format(struct disk_dev *dev) {
 	uint8_t *blk = kmalloc(bs);
 	ext2_bgdt_t *gdt = kmalloc(gdt_blocks * bs);
 	if (!zero || !bbm || !ibm || !blk || !gdt) {
+		serial_puts("[ext2] kmalloc failed\n");
 		if (zero) kfree(zero);
 		if (bbm) kfree(bbm);
 		if (ibm) kfree(ibm);
@@ -424,12 +431,12 @@ int ext2_format(struct disk_dev *dev) {
 		total_free_inodes += free_inodes;
 
 		/* write bitmaps */
-		raw_write_block(dev, bbm_block, bs, bbm);
-		raw_write_block(dev, ibm_block, bs, ibm);
+		if (raw_write_block(dev, bbm_block, bs, bbm) != 0) { serial_puts("[ext2] bbm write fail\n"); }
+		if (raw_write_block(dev, ibm_block, bs, ibm) != 0) { serial_puts("[ext2] ibm write fail\n"); }
 
 		/* zero inode table */
 		for (uint32_t i = 0; i < inode_table_blocks; i++) {
-			raw_write_block(dev, it_block + i, bs, zero);
+			if (raw_write_block(dev, it_block + i, bs, zero) != 0) { serial_puts("[ext2] it zero fail\n"); break; }
 		}
 	}
 
@@ -487,7 +494,7 @@ int ext2_format(struct disk_dev *dev) {
 	dotdot->file_type = EXT2_FT_DIR;
 	dotdot->name[0] = '.';
 	dotdot->name[1] = '.';
-	raw_write_block(dev, root_block, bs, blk);
+	if (raw_write_block(dev, root_block, bs, blk) != 0) serial_puts("[ext2] root block write fail\n");
 
 	/* root inode */
 	ext2_inode_t root;
@@ -499,7 +506,7 @@ int ext2_format(struct disk_dev *dev) {
 	root.i_block[0] = root_block;
 	memset(blk, 0, bs);
 	memcpy(blk + (EXT2_ROOT_INO - 1) * inode_size, &root, sizeof(root));
-	raw_write_block(dev, g0_it, bs, blk);
+	if (raw_write_block(dev, g0_it, bs, blk) != 0) serial_puts("[ext2] root inode write fail\n");
 
 	/* finalize superblock */
 	sb.s_free_blocks_count = total_free_blocks;
@@ -519,7 +526,7 @@ int ext2_format(struct disk_dev *dev) {
 			uint8_t sbblk[1024];
 			memset(sbblk, 0, sizeof(sbblk));
 			memcpy(sbblk, &sb, sizeof(sb));
-			dev->write_sectors(dev, 2 + (uint64_t)group_first * spb, 2, sbblk);
+					if (dev->write_sectors(dev, 2 + (uint64_t)group_first * spb, 2, sbblk) != 0) serial_puts("[ext2] sb write fail\n");
 		}
 		/* gdt */
 		uint32_t gdt_start = group_first + ((bs == 1024) ? 2 : 1);
@@ -527,7 +534,7 @@ int ext2_format(struct disk_dev *dev) {
 		for (uint32_t i = 0; i < gdt_blocks; i++) {
 			memset(blk, 0, bs);
 			memcpy(blk, gdtbytes + i * bs, bs);
-			raw_write_block(dev, gdt_start + i, bs, blk);
+			if (raw_write_block(dev, gdt_start + i, bs, blk) != 0) serial_puts("[ext2] gdt write fail\n");
 		}
 	}
 
@@ -536,6 +543,7 @@ int ext2_format(struct disk_dev *dev) {
 	kfree(ibm);
 	kfree(bbm);
 	kfree(zero);
+	serial_puts("[ext2] format done\n");
 	return 0;
 }
 

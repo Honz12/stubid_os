@@ -21,6 +21,7 @@ struct disk_dev {
 	uint8_t drive_id;
 	bool present;
 	bool read_only;
+	uint64_t lba_offset; // partition/start offset (sectors)
 
 	void *driver_data;
 

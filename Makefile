@@ -13,6 +13,7 @@ ISO_DIR      := isofiles
 RUN_FILES_DIR := run_files
 
 GRUB_CFG     := grub.cfg
+GRUB_PC      := /usr/lib/grub/i386-pc
 
 KERNEL_BIN   := $(BUILD_DIR)/kernel.bin
 INSTALLER_BIN:= $(BUILD_DIR)/installer.bin
@@ -53,6 +54,17 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(BUILD_DIR)/grub_boot.img: $(GRUB_PC)/boot.img
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD_DIR)/grub_core.img: | $(BUILD_DIR)
+	grub-mkimage -O i386-pc -p '(hd0,msdos1)/boot/grub' -o $@ biosdisk part_msdos ext2 multiboot2 normal configfile search linux echo test
+
+$(BUILD_DIR)/core/grub_embed.o: $(SRC_DIR)/core/grub_embed.s $(BUILD_DIR)/grub_boot.img $(BUILD_DIR)/grub_core.img
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/%.o: $(SRC_DIR)/%.s
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -72,13 +84,26 @@ $(RUN_FILES_DIR):
 	mkdir $(RUN_FILES_DIR)
 
 $(RUN_FILES_DIR)/disk.qcow2: $(RUN_FILES_DIR)
-	qemu-img create -f qcow2 $(RUN_FILES_DIR)/disk.qcow2 16G
+	qemu-img create -f qcow2 $(RUN_FILES_DIR)/disk.qcow2 32M
 	@qemu-img info $(RUN_FILES_DIR)/disk.qcow2
 
 run: iso $(RUN_FILES_DIR)/disk.qcow2
 	@set -e; \
 	qemu-system-x86_64 \
 		-cdrom $(ISO) \
+		-vnc 127.0.0.1$(VNC_DISPLAY) \
+		-drive file=$(RUN_FILES_DIR)/disk.qcow2,format=qcow2,if=ide \
+		-serial stdio & \
+	QEMU_PID=$$!; \
+	trap 'kill $$QEMU_PID $$WS_PID 2>/dev/null || true' EXIT INT TERM; \
+	websockify --web=$(NOVNC_WEB) 0.0.0.0:$(NOVNC_PORT) 127.0.0.1:$(VNC_PORT) & \
+	WS_PID=$$!; \
+	echo "noVNC running at: http://127.0.0.1:$(NOVNC_PORT)/vnc.html"; \
+	wait $$QEMU_PID
+
+run-disk: $(RUN_FILES_DIR)/disk.qcow2
+	@set -e; \
+	qemu-system-x86_64 \
 		-vnc 127.0.0.1$(VNC_DISPLAY) \
 		-drive file=$(RUN_FILES_DIR)/disk.qcow2,format=qcow2,if=ide \
 		-serial stdio & \
