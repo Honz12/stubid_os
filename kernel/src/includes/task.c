@@ -15,6 +15,27 @@ static inline uint64_t read_cr3(void) {
 	return v;
 }
 
+static void reap_dead(void) {
+	if (!current) return;
+
+	task_t *prev = current;
+	task_t *t = current->next;
+	while (t != current) {
+		task_t *next = t->next;
+		if (t->state == TASK_DEAD) {
+			prev->next = next;
+			if (t->stack_base) {
+				kfree(t->stack_base);
+			}
+			kfree(t);
+			t = next;
+		} else {
+			prev = t;
+			t = next;
+		}
+	}
+}
+
 static task_t *pick_next_ready(void) {
 	if (!current) return NULL;
 	task_t *t = current->next;
@@ -86,6 +107,8 @@ task_t *task_create(void (*entry)(void)) {
 }
 
 void yield(void) {
+	reap_dead();
+
 	task_t *prev = current;
 	task_t *next = pick_next_ready();
 	if (!next || next == prev) return;

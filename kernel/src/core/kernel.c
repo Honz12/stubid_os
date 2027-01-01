@@ -8,6 +8,7 @@
 #include <memory.h>
 #include <stdint.h>
 #include <heap.h>
+#include <task.h>
 #include "idt.h"
 #include "pic.h"
 
@@ -17,11 +18,27 @@ void halt(void) {
 	}
 }
 
+static void main_task(void) {
+	printf(
+			"\x1b[2J\x1b[H" // Clear screen + Home
+			"Welcome to StubidOS v%d.%d.%d\n",
+			STUBIDOS_VER_MAIN, STUBIDOS_VER_SUB, STUBIDOS_VER_PATCH
+	);
+	serial_puts("main_task: started\n");
+
+	/* Task work goes here. Returning will call task_exit() via task_start. */
+	serial_puts("main_task: exiting\n");
+}
+
 void kmain(void) {
 	serial_puts("kmain(void) entered.\n");
 
 	serial_puts("Initializing heap allocator...\n");
 		heap_init();
+	serial_puts("\t[DONE]\n");
+
+	serial_puts("Initializing tasking...\n");
+		tasking_init();
 	serial_puts("\t[DONE]\n");
 
 	serial_puts("Remapping PIC...\n");
@@ -32,14 +49,14 @@ void kmain(void) {
 		idt_init();
 	serial_puts("\t[DONE]\n");
 
+	task_create(main_task);
+
 	__asm__ volatile ("sti");
 
-	printf(
-			"\x1b[2J\x1b[H" // Clear screen + Home
-			"Welcome to StubidOS v%d.%d.%d\n",
-			STUBIDOS_VER_MAIN, STUBIDOS_VER_SUB, STUBIDOS_VER_PATCH
-	);
-
-	halt();
+	/* Idle loop: schedule ready tasks and reap dead ones. */
+	for (;;) {
+		yield();
+		__asm__ volatile ("hlt");
+	}
 }
 
