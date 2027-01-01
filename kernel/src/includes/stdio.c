@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "stdio.h"
 #include "../drivers/vga.h"
+#include "../drivers/keyboard.h"
 
 #ifndef VGA_WIDTH
 #define VGA_WIDTH 80
@@ -507,5 +508,29 @@ int fprintf(int (*putc_f)(char c), const char *fmt, ...) {
 	int written = vfprintf(putc_f, fmt, args);
 	va_end(args);
 	return written;
+}
+
+int getchar(void) {
+	int key;
+	do {
+		key = keyboard_read_key();
+	} while (key);
+	return key;
+}
+
+int check_confirm(const char *prompt) {
+	while (1) {
+		printf("%s [y/n]: ", prompt);
+		int c = getchar();
+		if (c != '\n' && c != '\b' && c != '\t') putchar(c);
+		putchar('\n');
+
+		if (c == 'y' || c == 'Y') {
+			return 1;
+		}
+		if (c == 'n' || c == 'N') {
+			return 0;
+		}
+	}
 }
 
