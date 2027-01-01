@@ -488,6 +488,19 @@ int printf(const char *fmt, ...) {
 	return written;
 }
 
+static int serial_putc_wintret(char c) {
+	serial_putc(c);
+	return 0;
+}
+
+int serial_printf(const char *fmt, ...) {
+	va_list args;
+	va_start(args, fmt);
+	int written = vfprintf(&serial_putc_wintret, fmt, args);
+	va_end(args);
+	return written;
+}
+
 int fprintf(int (*putc_f)(char c), const char *fmt, ...) {
 	va_list args;
 	va_start(args, fmt);

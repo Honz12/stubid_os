@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <heap.h>
 #include <task.h>
+#include <disk.h>
 #include "idt.h"
 #include "pic.h"
 
@@ -26,7 +27,16 @@ static void main_task(void) {
 	);
 	serial_puts("main_task: started\n");
 
-	/* Task work goes here. Returning will call task_exit() via task_start. */
+	for (int d = 0; d < MAX_DISK_COUNT; d++) {
+		struct disk_dev *disk = &connected_disks[d];
+		serial_printf(
+				"\nDISK \"%s\"\n"
+				"-\tSectors: %dx%d bytes\n",
+				disk->readable_name,
+				disk->sector_count, disk->sector_size
+		);
+	}
+
 	serial_puts("main_task: exiting\n");
 }
 
@@ -47,6 +57,10 @@ void kmain(void) {
 
 	serial_puts("Initializing IDT...\n");
 		idt_init();
+	serial_puts("\t[DONE]\n");
+
+	serial_puts("Searching for disk devices...\n");
+		disk_init();
 	serial_puts("\t[DONE]\n");
 
 	task_create(main_task);
