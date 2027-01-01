@@ -418,6 +418,16 @@ int vfprintf(int (*putc_f)(char c), const char *fmt, va_list args) {
 							}
 							break;
 
+						case 'b':
+							{
+								uint64_t v;
+								if (is_llong) v = va_arg(args, unsigned long long);
+								else if (is_long) v = va_arg(args, unsigned long);
+								else v = va_arg(args, unsigned int);
+								written += format_uint(v, 2, false, false, width, neg_width, zero_pad, putc_f);
+							}
+							break;
+
 						case 'x':
 						case 'X':
 							{
@@ -477,3 +487,12 @@ int printf(const char *fmt, ...) {
 	va_end(args);
 	return written;
 }
+
+int fprintf(int (*putc_f)(char c), const char *fmt, ...) {
+	va_list args;
+	va_start(args, fmt);
+	int written = vfprintf(putc_f, fmt, args);
+	va_end(args);
+	return written;
+}
+
