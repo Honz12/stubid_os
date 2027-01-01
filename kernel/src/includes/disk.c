@@ -43,6 +43,7 @@ typedef struct {
 
 struct disk_dev connected_disks[MAX_DISK_COUNT];
 static ata_dev_t ata_devs[MAX_DISK_COUNT];
+int disk_count = 0;
 
 static inline void ata_io_wait(uint16_t ctrl_base) {
 	/* 400ns delay: read alternate status 4 times */
@@ -233,16 +234,61 @@ static int atapi_write_sectors(struct disk_dev *dev, uint64_t lba, uint32_t coun
 	return -1; /* read-only */
 }
 
-static bool probe_ata_slot(uint16_t io_base, uint16_t ctrl_base, uint8_t drive, int slot_index) {
-	struct disk_dev *dev = &connected_disks[slot_index];
-	ata_dev_t *ad = &ata_devs[slot_index];
-	memset(dev, 0, sizeof(*dev));
-	memset(ad, 0, sizeof(*ad));
+static uint64_t atapi_read_capacity(ata_dev_t *d) {
+	/* SCSI READ CAPACITY(10) */
+	ata_select(d->io_base, d->ctrl_base, d->drive_sel);
+	outb(d->io_base + ATA_REG_FEATURES, 0x00);
+	outb(d->io_base + ATA_REG_LBA1, 8);    /* byte count limit low */
+	outb(d->io_base + ATA_REG_LBA2, 0);    /* byte count limit high */
+	outb(d->io_base + ATA_REG_COMMAND, ATA_CMD_PACKET);
 
-	dev->drive_id = (uint8_t)slot_index;
-	dev->present = false;
-	dev->type = DISK_TYPE_NONE;
-	dev->sector_size = 512;
+	if (ata_poll(d->io_base, true) != 0) return 0;
+
+	uint8_t packet[12];
+	memset(packet, 0, sizeof(packet));
+	packet[0] = 0x25; /* READ CAPACITY(10) */
+
+	const uint16_t *pw = (const uint16_t *)packet;
+	for (int w = 0; w < 6; w++) {
+		outw(d->io_base + ATA_REG_DATA, pw[w]);
+	}
+
+	if (ata_poll(d->io_base, true) != 0) return 0;
+
+	uint16_t hi = inb(d->io_base + ATA_REG_LBA2);
+	uint16_t lo = inb(d->io_base + ATA_REG_LBA1);
+	uint16_t byte_count = (hi << 8) | lo;
+	if (byte_count == 0) byte_count = 8;
+
+	uint8_t data[8];
+	memset(data, 0, sizeof(data));
+	uint16_t words = (byte_count + 1) / 2;
+	for (uint16_t w = 0; w < words; w++) {
+		uint16_t val = inw(d->io_base + ATA_REG_DATA);
+		if (w * 2 < sizeof(data)) data[w * 2] = (uint8_t)(val & 0xFF);
+		if (w * 2 + 1 < sizeof(data)) data[w * 2 + 1] = (uint8_t)(val >> 8);
+	}
+
+	/* Drain leftover */
+	while (inb(d->io_base + ATA_REG_STATUS) & ATA_SR_DRQ) {
+		(void)inw(d->io_base + ATA_REG_DATA);
+	}
+
+	uint32_t last_lba = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+	                    ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+	/* READ CAPACITY returns last LBA, so total sectors = last_lba + 1 */
+	return (uint64_t)last_lba + 1;
+}
+
+static bool probe_ata_slot(uint16_t io_base, uint16_t ctrl_base, uint8_t drive) {
+	if (disk_count >= MAX_DISK_COUNT) return false;
+
+	struct disk_dev tmp;
+	ata_dev_t adtmp;
+	memset(&tmp, 0, sizeof(tmp));
+	memset(&adtmp, 0, sizeof(adtmp));
+
+	tmp.sector_size = 512;
 
 	/* Select drive */
 	outb(io_base + ATA_REG_HDDEVSEL, 0xA0 | (drive << 4));
@@ -273,9 +319,7 @@ static bool probe_ata_slot(uint16_t io_base, uint16_t ctrl_base, uint8_t drive, 
 	uint8_t lba1 = inb(io_base + ATA_REG_LBA1);
 	uint8_t lba2 = inb(io_base + ATA_REG_LBA2);
 	bool atapi = false;
-	if (lba1 == 0x14 && lba2 == 0xEB) {
-		atapi = true;
-	} else if (lba1 == 0x69 && lba2 == 0x96) {
+	if ((lba1 == 0x14 && lba2 == 0xEB) || (lba1 == 0x69 && lba2 == 0x96)) {
 		atapi = true;
 	}
 
@@ -288,17 +332,16 @@ static bool probe_ata_slot(uint16_t io_base, uint16_t ctrl_base, uint8_t drive, 
 			if (!(status & ATA_SR_BSY) && (status & ATA_SR_DRQ)) break;
 		}
 	} else {
-		/* Some devices report ERR initially but still are ATA; for ATA wait for DRQ */
+		/* ATA device: wait for DRQ or ERR */
 		for (uint32_t i = 0; i < 100000; i++) {
 			status = inb(io_base + ATA_REG_STATUS);
-			if (status & ATA_SR_ERR && !atapi) return false;
+			if (status & ATA_SR_ERR) return false;
 			if (!(status & ATA_SR_BSY) && (status & ATA_SR_DRQ)) break;
 		}
 	}
 
 	status = inb(io_base + ATA_REG_STATUS);
 	if (!(status & ATA_SR_DRQ)) {
-		/* Could be a non-DRQ-ready device; give up */
 		return false;
 	}
 
@@ -307,52 +350,63 @@ static bool probe_ata_slot(uint16_t io_base, uint16_t ctrl_base, uint8_t drive, 
 		identify[i] = inw(io_base + ATA_REG_DATA);
 	}
 
-	ad->io_base = io_base;
-	ad->ctrl_base = ctrl_base;
-	ad->drive_sel = (uint8_t)(0xA0 | (drive << 4));
-	ad->atapi = atapi;
-	ad->lba48 = (!atapi && (identify[83] & (1 << 10)) != 0);
+	adtmp.io_base = io_base;
+	adtmp.ctrl_base = ctrl_base;
+	adtmp.drive_sel = (uint8_t)(0xA0 | (drive << 4));
+	adtmp.atapi = atapi;
+	adtmp.lba48 = (!atapi && (identify[83] & (1 << 10)) != 0);
 
-	ata_copy_model(dev->readable_name, identify);
+	ata_copy_model(tmp.readable_name, identify);
 
-	dev->driver_data = ad;
-	dev->present = true;
-	dev->drive_id = (uint8_t)slot_index;
+	tmp.present = true;
+	tmp.drive_id = (uint8_t)disk_count;
 
 	if (atapi) {
-		dev->type = DISK_TYPE_ATAPI;
-		dev->sector_size = ATAPI_SECTOR_SIZE;
-		dev->sector_count = 0; /* could be read via READ CAPACITY */
-		dev->read_only = true;
-		dev->read_sectors = atapi_read_sectors;
-		dev->write_sectors = atapi_write_sectors;
+		tmp.type = DISK_TYPE_ATAPI;
+		tmp.sector_size = ATAPI_SECTOR_SIZE;
+		tmp.read_only = true;
+		tmp.read_sectors = atapi_read_sectors;
+		tmp.write_sectors = atapi_write_sectors;
+		/* Store temp driver so we can query capacity */
+		ata_devs[disk_count] = adtmp;
+		connected_disks[disk_count] = tmp;
+		connected_disks[disk_count].driver_data = &ata_devs[disk_count];
+		connected_disks[disk_count].sector_count = atapi_read_capacity(&ata_devs[disk_count]);
+		disk_count++;
+		return true;
 	} else {
-		dev->type = DISK_TYPE_ATA;
-		dev->sector_size = 512;
-		if (ad->lba48) {
+		tmp.type = DISK_TYPE_ATA;
+		tmp.sector_size = 512;
+		if (adtmp.lba48) {
 			uint64_t sectors = 0;
 			sectors |= (uint64_t)identify[100];
 			sectors |= (uint64_t)identify[101] << 16;
 			sectors |= (uint64_t)identify[102] << 32;
 			sectors |= (uint64_t)identify[103] << 48;
-			dev->sector_count = sectors;
+			tmp.sector_count = sectors;
 		} else {
-			dev->sector_count = (uint32_t)identify[60] | ((uint32_t)identify[61] << 16);
+			tmp.sector_count = (uint32_t)identify[60] | ((uint32_t)identify[61] << 16);
 		}
-		dev->read_only = false;
-		dev->read_sectors = ata_pio_read_sectors;
-		dev->write_sectors = ata_pio_write_sectors;
-	}
+		tmp.read_only = false;
+		tmp.read_sectors = ata_pio_read_sectors;
+		tmp.write_sectors = ata_pio_write_sectors;
 
-	return true;
+		ata_devs[disk_count] = adtmp;
+		connected_disks[disk_count] = tmp;
+		connected_disks[disk_count].driver_data = &ata_devs[disk_count];
+		disk_count++;
+		return true;
+	}
 }
 
 void disk_init(void) {
 	memset(connected_disks, 0, sizeof(connected_disks));
 	memset(ata_devs, 0, sizeof(ata_devs));
+	disk_count = 0;
 
-	probe_ata_slot(0x1F0, 0x3F6, 0, 0); /* primary master */
-	probe_ata_slot(0x1F0, 0x3F6, 1, 1); /* primary slave */
-	probe_ata_slot(0x170, 0x376, 0, 2); /* secondary master */
-	probe_ata_slot(0x170, 0x376, 1, 3); /* secondary slave */
+	/* Probe in a stable order; only present disks are added to the list. */
+	probe_ata_slot(0x1F0, 0x3F6, 0); /* primary master */
+	probe_ata_slot(0x1F0, 0x3F6, 1); /* primary slave */
+	probe_ata_slot(0x170, 0x376, 0); /* secondary master */
+	probe_ata_slot(0x170, 0x376, 1); /* secondary slave */
 }

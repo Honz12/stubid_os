@@ -1,5 +1,5 @@
-CC           := clang --target=x86_64-elf
-LD           := ld.lld
+CC           := x86_64-elf-gcc
+LD           := x86_64-elf-ld
 
 VNC_DISPLAY  := :0
 VNC_PORT     := 5900
@@ -10,6 +10,7 @@ SRC_DIR      := kernel/src
 INC_DIR      := kernel/src/includes
 BUILD_DIR    := build
 ISO_DIR      := isofiles
+RUN_FILES_DIR := run_files
 
 GRUB_CFG     := grub.cfg
 
@@ -19,7 +20,8 @@ LINKER       := kernel/linker.ld
 
 CFLAGS       := -ffreestanding -O2 -Wall -Wextra -mcmodel=kernel -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -I$(INC_DIR) -MMD -MP
 LDFLAGS      := -nostdlib -n -T $(LINKER)
-LDLIBS       :=
+LIBGCC_DIR := $(dir $(shell x86_64-elf-gcc -ffreestanding -O2 -mcmodel=kernel -mno-red-zone -print-libgcc-file-name))
+LDLIBS       := -L$(LIBGCC_DIR) -lgcc
 
 C_SRCS       := $(shell find $(SRC_DIR) -type f -name '*.c')
 C_OBJS       := $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(C_SRCS))
@@ -56,9 +58,20 @@ iso: $(TARGET) $(GRUB_CFG)
 	cp $(TARGET) $(ISO_DIR)/boot/kernel.bin
 	grub-mkrescue -o $(ISO) $(ISO_DIR)
 
-run: iso
+$(RUN_FILES_DIR):
+	mkdir $(RUN_FILES_DIR)
+
+$(RUN_FILES_DIR)/disk.qcow2: $(RUN_FILES_DIR)
+	qemu-img create -f qcow2 $(RUN_FILES_DIR)/disk.qcow2 16G
+	@qemu-img info $(RUN_FILES_DIR)/disk.qcow2
+
+run: iso $(RUN_FILES_DIR)/disk.qcow2
 	@set -e; \
-	qemu-system-x86_64 -cdrom $(ISO) -vnc 127.0.0.1$(VNC_DISPLAY) -serial stdio & \
+	qemu-system-x86_64 \
+		-cdrom $(ISO) \
+		-vnc 127.0.0.1$(VNC_DISPLAY) \
+		-drive file=$(RUN_FILES_DIR)/disk.qcow2,format=qcow2,if=ide \
+		-serial stdio & \
 	QEMU_PID=$$!; \
 	trap 'kill $$QEMU_PID $$WS_PID 2>/dev/null || true' EXIT INT TERM; \
 	websockify --web=$(NOVNC_WEB) 0.0.0.0:$(NOVNC_PORT) 127.0.0.1:$(VNC_PORT) & \
@@ -67,6 +80,6 @@ run: iso
 	wait $$QEMU_PID
 
 clean:
-	rm -rf $(BUILD_DIR) $(ISO_DIR)
+	rm -rf $(BUILD_DIR) $(ISO_DIR) $(RUN_FILES_DIR)
 
 -include $(DEPS)

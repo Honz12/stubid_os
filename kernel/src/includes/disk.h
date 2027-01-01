@@ -30,6 +30,7 @@ struct disk_dev {
 };
 
 extern struct disk_dev connected_disks[MAX_DISK_COUNT];
+extern int disk_count;
 
 void disk_init(void);
 

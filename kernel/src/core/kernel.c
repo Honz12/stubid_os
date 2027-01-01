@@ -19,6 +19,19 @@ void halt(void) {
 	}
 }
 
+static int shorten_disk_size(uint64_t bytes) {
+	if ((bytes >> 30) << 30 == bytes) {
+		return 3;
+	}
+	if ((bytes >> 20) << 20 == bytes) {
+		return 2;
+	}
+	if ((bytes >> 10) << 10 == bytes) {
+		return 1;
+	}
+	return 0;
+}
+
 static void main_task(void) {
 	printf(
 			"\x1b[2J\x1b[H" // Clear screen + Home
@@ -27,13 +40,29 @@ static void main_task(void) {
 	);
 	serial_puts("main_task: started\n");
 
+	char *disk_type_names[] = {
+		NULL, "ATA", "ATAPI"
+	};
+
+	char *size_units[] = { "B", "KiB", "MiB", "GiB" };
+
 	for (int d = 0; d < MAX_DISK_COUNT; d++) {
 		struct disk_dev *disk = &connected_disks[d];
-		serial_printf(
-				"\nDISK \"%s\"\n"
-				"-\tSectors: %dx%d bytes\n",
-				disk->readable_name,
-				disk->sector_count, disk->sector_size
+
+		if (disk->type == 0) continue;
+
+		uint64_t disk_size = disk->sector_count * disk->sector_size;
+		int size_cut = shorten_disk_size(disk_size);
+
+		printf(
+				"Drive \"%s\" %s(id: %02x)\n"
+				" -\tSectors: %dx%d bytes\n"
+				" -\tTotal size: %d %s\n"
+				" -\tDevice type: %s\n",
+				disk->readable_name, disk->present ? "[present] " : "", disk->drive_id,
+				disk->sector_count, disk->sector_size,
+				disk_size >> (size_cut * 10), size_units[size_cut],
+				disk_type_names[disk->type]
 		);
 	}
 
